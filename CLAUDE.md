@@ -74,6 +74,12 @@ The `update-formulas.sh` script:
 - Runs brew audit and style checks on updated formulas
 - With `--test` flag: installs updated formulas, runs built-in tests, verifies binary functionality, then automatically uninstalls for cleanup
 - Only updates formulas when new versions are available
+- Exits non-zero, leaving a formula unchanged, when a release lacks an asset
+  the formula installs or a download fails
+
+`tests/update-formulas-test.sh` tests the script with stubbed `curl` and
+`brew`, so it needs neither network nor Homebrew. Run it after changing the
+script.
 
 ## Important Notes
 
