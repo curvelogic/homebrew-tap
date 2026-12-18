@@ -44,21 +44,70 @@ check_dependencies() {
     fi
 }
 
-# Calculate SHA256 for a URL
+# Return codes of the update_* functions. Anything else is an error.
+UP_TO_DATE=0
+UPDATED=10
+
+# Assets the eucalypt formula installs, one per platform block. Each must
+# exist in the release and have a url line in Formula/eucalypt.rb.
+EUCALYPT_ASSETS=("aarch64-osx" "aarch64-linux" "x86_64-linux")
+
+# Calculate SHA256 for a URL; fails if the download fails
 calculate_sha256() {
     local url="$1"
     local temp_file
-    
-    temp_file=$(mktemp)
-    
-    log "Downloading $url to calculate SHA256" >&2
-    curl -sL "$url" -o "$temp_file" 2>/dev/null
-    
     local sha256
-    sha256=$(shasum -a 256 "$temp_file" | cut -d' ' -f1)
-    
-    rm "$temp_file"
+
+    temp_file=$(mktemp)
+
+    log "Downloading $url to calculate SHA256" >&2
+    if ! curl -fsSL "$url" -o "$temp_file"; then
+        rm -f "$temp_file"
+        error "Download failed: $url" >&2
+        return 1
+    fi
+
+    if command -v shasum &> /dev/null; then
+        sha256=$(shasum -a 256 "$temp_file" | cut -d' ' -f1)
+    else
+        sha256=$(sha256sum "$temp_file" | cut -d' ' -f1)
+    fi
+
+    rm -f "$temp_file"
     echo "$sha256"
+}
+
+# Replace the url line ending in "/<asset_file>" and the sha256 line that
+# follows it. Fails unless exactly one url line matched.
+replace_asset() {
+    local formula_file="$1"
+    local asset_file="$2"
+    local download_url="$3"
+    local sha256="$4"
+    local temp_file
+
+    temp_file=$(mktemp)
+    if ! awk -v asset="/$asset_file\"" -v url="$download_url" -v sha="$sha256" '
+        BEGIN { matched = 0; pending = 0 }
+        /^[[:space:]]*url "/ && index($0, asset) > 0 {
+            sub(/url "[^"]*"/, "url \"" url "\"")
+            matched++
+            pending = 1
+            print
+            next
+        }
+        pending && /^[[:space:]]*sha256 "/ {
+            sub(/sha256 "[^"]*"/, "sha256 \"" sha "\"")
+            pending = 0
+        }
+        { print }
+        END { exit (matched == 1 && pending == 0) ? 0 : 1 }
+    ' "$formula_file" > "$temp_file"; then
+        rm -f "$temp_file"
+        error "Formula $formula_file has no single url/sha256 pair for $asset_file"
+        return 1
+    fi
+    mv "$temp_file" "$formula_file"
 }
 
 # Update eucalypt formula
@@ -66,53 +115,78 @@ update_eucalypt() {
     local formula_file="Formula/eucalypt.rb"
     local current_version
     local latest_version
+    local release_json
+    local asset
+    local asset_file
     local download_url
     local sha256
-    
+    local work_file
+
     log "Updating eucalypt formula"
-    
+
     current_version=$(grep -o 'version "[^"]*"' "$formula_file" | sed 's/version "\(.*\)"/\1/')
     log "Current eucalypt version: $current_version"
-    
-    # Get latest version directly
-    latest_version=$(curl -s "https://api.github.com/repos/curvelogic/eucalypt/releases/latest" | jq -r '.tag_name')
-    
+
+    if ! release_json=$(curl -fsSL "https://api.github.com/repos/curvelogic/eucalypt/releases/latest"); then
+        error "Could not fetch the latest eucalypt release"
+        return 1
+    fi
+    latest_version=$(jq -r '.tag_name' <<< "$release_json")
+
     if [ -z "$latest_version" ] || [ "$latest_version" = "null" ]; then
         error "Could not get latest version for eucalypt"
         return 1
     fi
-    
+
     log "Latest eucalypt version: $latest_version"
-    
+
     if [ "$current_version" = "$latest_version" ]; then
         log "Eucalypt is already up to date"
-        return 0
+        return "$UP_TO_DATE"
     fi
-    
-    # Get download URL for macOS binary
-    download_url=$(curl -s "https://api.github.com/repos/curvelogic/eucalypt/releases/latest" | jq -r '.assets[] | select(.name | contains("x86_64-osx")) | .browser_download_url')
-    
-    if [ -z "$download_url" ] || [ "$download_url" = "null" ]; then
-        error "Could not find macOS binary for eucalypt $latest_version"
+
+    # Edit a copy, so a failure part-way leaves the formula untouched
+    work_file=$(mktemp)
+    cp "$formula_file" "$work_file"
+
+    for asset in "${EUCALYPT_ASSETS[@]}"; do
+        asset_file="eucalypt-$asset.tgz"
+        download_url=$(jq -r --arg name "$asset_file" \
+            '[.assets[] | select(.name == $name) | .browser_download_url] | first // empty' \
+            <<< "$release_json")
+
+        if [ -z "$download_url" ]; then
+            error "Release $latest_version has no asset $asset_file"
+            rm -f "$work_file"
+            return 1
+        fi
+
+        log "Download URL: $download_url"
+        if ! sha256=$(calculate_sha256 "$download_url"); then
+            rm -f "$work_file"
+            return 1
+        fi
+        log "SHA256: $sha256"
+
+        if ! replace_asset "$work_file" "$asset_file" "$download_url" "$sha256"; then
+            rm -f "$work_file"
+            return 1
+        fi
+    done
+
+    sed -i.bak "s/version \"[^\"]*\"/version \"$latest_version\"/" "$work_file"
+    rm -f "$work_file.bak"
+
+    # Every url must now point at the new release
+    if grep -E '^[[:space:]]*url "' "$work_file" | grep -qv "/download/$latest_version/"; then
+        error "Formula still has a url outside release $latest_version; not updating"
+        rm -f "$work_file"
         return 1
     fi
-    
-    log "Download URL: $download_url"
-    
-    # Calculate SHA256
-    sha256=$(calculate_sha256 "$download_url")
-    log "SHA256: $sha256"
-    
-    # Update formula file
-    log "Updating $formula_file"
-    sed -i.bak "s/version \"[^\"]*\"/version \"$latest_version\"/" "$formula_file"
-    sed -i.bak "s|url \"[^\"]*\"|url \"$download_url\"|" "$formula_file"
-    sed -i.bak "s/sha256 \"[^\"]*\"/sha256 \"$sha256\"/" "$formula_file"
-    
-    rm "$formula_file.bak"
-    
+
+    mv "$work_file" "$formula_file"
     log "Eucalypt formula updated to version $latest_version"
-    return 1  # Return 1 to indicate update was made
+    return "$UPDATED"
 }
 
 # Update fimbl formula
@@ -122,46 +196,68 @@ update_fimbl() {
     local latest_version
     local download_url
     local sha256
-    
+
     log "Updating fimbl formula"
-    
+
     current_version=$(grep -o 'version "[^"]*"' "$formula_file" | sed 's/version "\(.*\)"/\1/')
     log "Current fimbl version: $current_version"
-    
-    # Get latest version directly
-    latest_version=$(curl -s "https://api.github.com/repos/curvelogic/fimbl/releases/latest" | jq -r '.tag_name')
-    
+
+    if ! latest_version=$(curl -fsSL "https://api.github.com/repos/curvelogic/fimbl/releases/latest" | jq -r '.tag_name'); then
+        error "Could not fetch the latest fimbl release"
+        return 1
+    fi
+
     if [ -z "$latest_version" ] || [ "$latest_version" = "null" ]; then
         error "Could not get latest version for fimbl"
         return 1
     fi
-    
+
     log "Latest fimbl version: $latest_version"
-    
+
     if [ "$current_version" = "$latest_version" ]; then
         log "Fimbl is already up to date"
-        return 0
+        return "$UP_TO_DATE"
     fi
-    
-    # Get download URL for source tarball (using archive format that matches current formula)
+
+    # Source tarball, the archive format the formula already uses
     download_url="https://github.com/curvelogic/fimbl/archive/refs/tags/$latest_version.tar.gz"
-    
+
     log "Download URL: $download_url"
-    
-    # Calculate SHA256
-    sha256=$(calculate_sha256 "$download_url")
+
+    if ! sha256=$(calculate_sha256 "$download_url"); then
+        return 1
+    fi
     log "SHA256: $sha256"
-    
-    # Update formula file
+
     log "Updating $formula_file"
     sed -i.bak "s|url \"[^\"]*\"|url \"$download_url\"|" "$formula_file"
     sed -i.bak "s/sha256 \"[^\"]*\"/sha256 \"$sha256\"/" "$formula_file"
     sed -i.bak "s/version \"[^\"]*\"/version \"$latest_version\"/" "$formula_file"
-    
-    rm "$formula_file.bak"
-    
+
+    rm -f "$formula_file.bak"
+
     log "Fimbl formula updated to version $latest_version"
-    return 1  # Return 1 to indicate update was made
+    return "$UPDATED"
+}
+
+# Run an update function and record the outcome: up to date, updated, or failed
+run_update() {
+    local name="$1"
+    local formula="$2"
+    local rc=0
+
+    "update_$name" || rc=$?
+    case "$rc" in
+        "$UP_TO_DATE")
+            ;;
+        "$UPDATED")
+            updated_formulas+=("$formula")
+            ;;
+        *)
+            error "Updating $name failed; $formula is unchanged"
+            update_failed=true
+            ;;
+    esac
 }
 
 # Test a formula
@@ -283,6 +379,7 @@ test_formula_audit_only() {
 # Main execution
 main() {
     local updated_formulas=()
+    local update_failed=false
     local run_full_tests=false
     
     # Parse command line arguments
@@ -314,22 +411,15 @@ main() {
     
     check_dependencies
     
-    # Update eucalypt
-    if update_eucalypt; then
-        log "Eucalypt was already up to date"
-    else
-        updated_formulas+=("Formula/eucalypt.rb")
-    fi
-    
-    # Update fimbl
-    if update_fimbl; then
-        log "Fimbl was already up to date"
-    else
-        updated_formulas+=("Formula/fimbl.rb")
-    fi
-    
+    run_update eucalypt "Formula/eucalypt.rb"
+    run_update fimbl "Formula/fimbl.rb"
+
     # Test updated formulas
     if [ ${#updated_formulas[@]} -eq 0 ]; then
+        if [ "$update_failed" = true ]; then
+            error "No formulas were updated, and at least one update failed"
+            return 1
+        fi
         log "No formulas were updated"
         return 0
     fi
@@ -351,6 +441,11 @@ main() {
     
     if [ "$test_failed" = true ]; then
         error "Some formula tests failed"
+        return 1
+    fi
+
+    if [ "$update_failed" = true ]; then
+        error "Updated formulas: ${updated_formulas[*]}, but at least one update failed"
         return 1
     fi
     
