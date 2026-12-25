@@ -1,22 +1,22 @@
 class Eucalypt < Formula
   desc "Tool for generating, templating and processing YAML, JSON, TOML"
   homepage "https://eucalypt.curvelogic.info/"
-  version "0.16.3"
+  version "0.16.4"
 
   on_macos do
     if Hardware::CPU.arm?
-      url "https://github.com/curvelogic/eucalypt/releases/download/0.16.3/eucalypt-aarch64-osx.tgz"
-      sha256 "8dce46993a4add177106b74f1cbc70947313ef7facfe1a1886869e13d7402c90"
+      url "https://github.com/curvelogic/eucalypt/releases/download/0.16.4/eucalypt-aarch64-osx.tgz"
+      sha256 "5ea449f50a472078f5b5ac576f53bda394f657f9c62013a131524088a7d02d5c"
     end
   end
 
   on_linux do
     if Hardware::CPU.arm?
-      url "https://github.com/curvelogic/eucalypt/releases/download/0.16.3/eucalypt-aarch64-linux.tgz"
-      sha256 "54618fccd97b1693b327559ae27533417022d63a6961596456fe3b6c038286e7"
+      url "https://github.com/curvelogic/eucalypt/releases/download/0.16.4/eucalypt-aarch64-linux.tgz"
+      sha256 "ae08ef70475b1e5e31e05d94ffcc0c4c73c6125927b33684ae94f4571866e185"
     elsif Hardware::CPU.intel?
-      url "https://github.com/curvelogic/eucalypt/releases/download/0.16.3/eucalypt-x86_64-linux.tgz"
-      sha256 "9288df328cc9978687330cb8fe83ae2a817b99d3cf75cfd33a7802f3c6606491"
+      url "https://github.com/curvelogic/eucalypt/releases/download/0.16.4/eucalypt-x86_64-linux.tgz"
+      sha256 "7ae853680e3be169fe5373d56cd0c0b3d0bea0d2cf5c2c3411b3dade979694dd"
     end
   end
 
